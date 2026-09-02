@@ -150,7 +150,7 @@ data/
 
 > `diana_saves_dir` 控制嘉然宠物用户存档位置，默认 `diana/saves`（相对于 `data_path`）；签到排名数据固定写在 `diana/checkin/` 下。嘉然宠物的 data（YAML/模板）与 assets（服装立绘）已打包在 `nonebot_plugin_asoul/diana/` 包内，不再需要额外的外部配置。
 
-> 日程固定从 `https://asoul.love/calendar.ics` 拉取：启动时立即同步，之后按 `schedule_sync_interval` 更新。接口仅返回当天起的日程：同步会以远端数据更新今天及以后，并补回本地缓存中本周今天之前的未取消活动，以便周历始终完整显示当前自然周；上周及更早的活动会在下次成功同步时移除。每次成功渲染的周历图会上传至 COS，并以 QQ Markdown 图片发送；上传失败会保留本地图片作为降级路径。请求或解析失败时会继续使用最近一次成功生成的 `activity/schedule.json` 与 `activity/schedule.png`。周历会读取 `activity/schedule_assets/` 中的五人横幅与成员二创 PNG；只有单播活动会嵌入对应成员小图，素材缺失不影响同步。
+> 日程固定从 `https://asoul.love/calendar.ics` 拉取：启动时立即同步，之后按 `schedule_sync_interval` 更新。接口仅返回当天起的日程：同步会以远端数据更新今天及以后，并补回本地缓存中本周今天之前的未取消活动，以便周历始终完整显示当前自然周；上周及更早的活动会在下次成功同步时移除。每次成功渲染的周历图会使用内容哈希文件名上传至 COS，并以 QQ Markdown 图片发送，避免 CDN 或 QQ 缓存复用旧图；上传失败会保留本地图片作为降级路径。请求或解析失败时会继续使用最近一次成功生成的 `activity/schedule.json` 与 `activity/schedule.png`。周历会读取 `activity/schedule_assets/` 中的五人横幅与成员二创 PNG；只有单播活动会嵌入对应成员小图，素材缺失不影响同步。
 
 > 抽老婆卡片显示该图片的总榜和本月排名；点击“投票”会直接完成投票，无需再发送指令。投票全局生效，默认每人每天 3 票、同一图片每天只能投一次；榜单仅展示当前仍在图库中的图片。
 

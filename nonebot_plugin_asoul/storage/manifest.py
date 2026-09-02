@@ -118,6 +118,27 @@ def put_static(key: str, *, url: str, width: int, height: int, sha256_short: str
         _safe_flush()
 
 
+def retain_static_prefix(key_prefix: str, keep_key: str) -> int:
+    """仅保留 static 段中指定前缀的一个键，返回移除的条目数。
+
+    此操作只清理本地 manifest，不删除 COS 对象，避免历史消息里的图片 URL
+    失效。调用方应在完成新对象上传后再调用。
+    """
+    if not keep_key.startswith(key_prefix):
+        raise ValueError("keep_key must start with key_prefix")
+
+    with _lock:
+        static = _ensure_loaded()["static"]
+        stale_keys = [
+            key for key in static if key.startswith(key_prefix) and key != keep_key
+        ]
+        for key in stale_keys:
+            del static[key]
+        if stale_keys:
+            _safe_flush()
+        return len(stale_keys)
+
+
 # ── addressed 段 ──
 
 def get_addressed(recipe_hash: str) -> Optional[dict]:

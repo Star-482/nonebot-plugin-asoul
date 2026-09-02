@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -476,7 +477,7 @@ class ScheduleService:
                 image_bytes = await self._renderer.render(events, now)
                 self._write_cache(events, now)
                 self._atomic_write_bytes(self.image_path, image_bytes)
-                if await self.get_image_markdown() is None:
+                if await self.get_image_markdown(prune_stale=True) is None:
                     logger.warning("周历图片上传 COS 失败，将在发送命令时重试")
             except (httpx.HTTPError, CalendarParseError, OSError, ValueError) as exc:
                 logger.warning("日程同步失败，继续使用最近一次有效缓存: %s", exc)
@@ -576,17 +577,19 @@ class ScheduleService:
             if event.starts_at.astimezone(SHANGHAI) > now
         ]
 
-    async def get_image_markdown(self) -> str | None:
-        """确保周历图已上传 COS，并返回可嵌入 QQ Markdown 的图片字面量。"""
+    async def get_image_markdown(self, *, prune_stale: bool = False) -> str | None:
+        """上传内容寻址的周历图，并返回可嵌入 QQ Markdown 的图片字面量。"""
         if not self.image_path.exists():
             return None
 
+        image_name = await asyncio.to_thread(self._image_object_name)
         bucket = get_bucket()
         try:
             url = await bucket.get_or_upload_file(
                 self.image_path,
                 prefix=KEY_PREFIX["activity"],
                 force_upload_on_manifest_miss=True,
+                object_name=image_name,
             )
         except Exception:
             logger.exception("上传周历图片到 COS 时发生异常")
@@ -594,11 +597,20 @@ class ScheduleService:
         if not url:
             return None
 
-        key = f"{KEY_PREFIX['activity']}/{self.image_path.name}"
+        key = f"{KEY_PREFIX['activity']}/{image_name}"
         entry = manifest.get_static(key) or {}
+        if prune_stale:
+            manifest.retain_static_prefix(
+                f"{KEY_PREFIX['activity']}/schedule", key
+            )
         width = int(entry.get("width") or 1800)
         height = int(entry.get("height") or 1120)
         return bucket.build_md_image(url, width, height, "本周日程")
+
+    def _image_object_name(self) -> str:
+        """基于文件内容构造稳定且可缓存失效的 COS 对象名。"""
+        digest = hashlib.sha256(self.image_path.read_bytes()).hexdigest()
+        return f"{self.image_path.stem}-{digest}{self.image_path.suffix}"
 
     async def close(self) -> None:
         await self._client.aclose()
