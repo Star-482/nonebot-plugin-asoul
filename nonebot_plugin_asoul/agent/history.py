@@ -187,7 +187,7 @@ async def maybe_compress(session_key: str) -> None:
 
     # 锁外：LLM 摘要（可能耗时，不阻塞其他用户）
     try:
-        new_summary = await summarize_history(old_summary, to_compress)
+        new_summary = await summarize_history(old_summary, to_compress, session_key)
     except Exception:
         logger.exception(f"agent 历史摘要失败 session={session_key}，跳过本次压缩")
         return

@@ -24,6 +24,7 @@ from nonebot.plugin.on import on_command
 from nonebot.typing import T_State
 
 from ..config import config
+from ..agent_provider import build_provider_headers
 from ..markdown import get_blacklist_md
 from ..utils import save_json
 
@@ -201,7 +202,10 @@ def _parse_ai_review(content: str) -> tuple[bool, str] | None:
     return decision == "approve", reason or "AI 未提供原因摘要"
 
 
-async def _review_violation_history(records: list[dict]) -> tuple[bool, str] | None:
+async def _review_violation_history(
+    records: list[dict],
+    session_key: str,
+) -> tuple[bool, str] | None:
     """将违禁历史交给 AI 复核，返回 (是否解除, 原因) 或 None。"""
     kwargs: dict = {
         "model": _ai_review_model(),
@@ -217,6 +221,13 @@ async def _review_violation_history(records: list[dict]) -> tuple[bool, str] | N
     }
     if config.agent_json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    provider_headers = build_provider_headers(
+        base_url=config.agent_base_url,
+        api_key=config.agent_api_key,
+        session_key=session_key,
+    )
+    if provider_headers:
+        kwargs["extra_headers"] = provider_headers
     response = await _get_ai_review_client().chat.completions.create(**kwargs)
     return _parse_ai_review(response.choices[0].message.content or "")
 
@@ -343,7 +354,10 @@ async def _(event: Event):
             return
 
         try:
-            result = await _review_violation_history(records)
+            result = await _review_violation_history(
+                records,
+                f"violation-review:{user_id}",
+            )
         except Exception:
             logger.exception(f"AI 违禁词复核失败 user={user_id}")
             await ai_review.finish("AI 复核暂时不可用，本次机会未消耗，请稍后重试。")

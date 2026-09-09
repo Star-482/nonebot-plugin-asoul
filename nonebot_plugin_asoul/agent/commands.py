@@ -153,14 +153,14 @@ def _extract_image_urls(event: Event) -> list[str]:
     return urls
 
 
-async def _build_image_note(image_urls: list[str]) -> str:
+async def _build_image_note(image_urls: list[str], session_key: str) -> str:
     """构造并入当前 user 消息的图片描述块。"""
     total = len(image_urls)
     if not total:
         return ""
     if not vision_ready():
         return f"（用户随消息发送了 {total} 张图片，但你看不到图片内容）"
-    descs = await describe_images(image_urls)
+    descs = await describe_images(image_urls, session_key)
     shown = min(total, MAX_IMAGES)
     lines = []
     for index in range(shown):
@@ -224,7 +224,10 @@ async def _enrich_ambient_images(
     if not refs:
         return 0
     try:
-        descriptions = await describe_images([ref.url for ref in refs])
+        descriptions = await describe_images(
+            [ref.url for ref in refs],
+            ctx.session_key,
+        )
     except Exception:
         logger.exception(f"agent 群背景图片识别失败 group={ctx.group_id}")
         return 0
@@ -284,7 +287,11 @@ async def _(event: Event, bot: Bot, matcher: Matcher):
                         ambient_messages[-1].seq,
                     )
 
-                image_note = await _build_image_note(image_urls) if image_urls else ""
+                image_note = (
+                    await _build_image_note(image_urls, ctx.session_key)
+                    if image_urls
+                    else ""
+                )
                 vision_calls = (
                     min(len(image_urls), MAX_IMAGES)
                     if image_note and vision_ready()
@@ -318,7 +325,11 @@ async def _(event: Event, bot: Bot, matcher: Matcher):
                 )
 
                 try:
-                    replies, attachments, turn_msgs, usage = await run_agent(messages, tool_ctx)
+                    replies, attachments, turn_msgs, usage = await run_agent(
+                        messages,
+                        tool_ctx,
+                        ctx.session_key,
+                    )
                 except Exception:
                     logger.exception(
                         f"agent run_agent 失败 session={ctx.session_key} user={ctx.user_id}"

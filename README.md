@@ -158,6 +158,8 @@ data/
 
 > AI 复核复用 `agent_base_url`、`agent_api_key` 和 `agent_model` 的 OpenAI 兼容配置，但不要求开启 `agent_enabled`。模型调用失败或返回不符合约定的结果时，不会消耗用户的复核机会。
 
+> 当 `agent_base_url`（或视觉模型地址）指向 `opencode.ai` 时，插件会自动为主对话、工具循环、历史摘要、视觉识别和 AI 复核添加 OpenCode Go 要求的 `x-opencode-session`。该值按私聊/群聊会话稳定生成，且不会暴露 QQ 用户或群号。
+
 ---
 
 ## 适配器与消息

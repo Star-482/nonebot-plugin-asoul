@@ -15,6 +15,7 @@ from openai import AsyncOpenAI
 from nonebot.log import logger
 
 from ..config import config
+from ..agent_provider import build_provider_headers
 
 # 单张图描述的视觉 prompt：150-250 字，兼顾信息量与 token 成本
 # （太简会丢关键细节，太详则拖慢回复且描述块挤占对话上下文）
@@ -52,11 +53,13 @@ def vision_ready() -> bool:
     return bool(config.agent_vision_enabled and config.agent_vision_model)
 
 
-async def _describe_one_url(url: str) -> str | None:
+async def _describe_one_url(url: str, session_key: str) -> str | None:
     """直传 URL 给视觉模型描述一张图。失败返回 None（触发调用方降级）。"""
-    resp = await _get_client().chat.completions.create(
-        model=config.agent_vision_model,
-        messages=[
+    base_url = config.agent_vision_base_url or config.agent_base_url
+    api_key = config.agent_vision_api_key or config.agent_api_key
+    kwargs: dict = {
+        "model": config.agent_vision_model,
+        "messages": [
             {
                 "role": "user",
                 "content": [
@@ -65,8 +68,16 @@ async def _describe_one_url(url: str) -> str | None:
                 ],
             }
         ],
-        temperature=0.3,
+        "temperature": 0.3,
+    }
+    provider_headers = build_provider_headers(
+        base_url=base_url,
+        api_key=api_key,
+        session_key=session_key,
     )
+    if provider_headers:
+        kwargs["extra_headers"] = provider_headers
+    resp = await _get_client().chat.completions.create(**kwargs)
     text = (resp.choices[0].message.content or "").strip()
     return text or None
 
@@ -92,11 +103,11 @@ async def _download_as_data_url(url: str) -> str | None:
     return f"data:{ct};base64,{b64}"
 
 
-async def _describe_one(url: str) -> str | None:
+async def _describe_one(url: str, session_key: str) -> str | None:
     """描述一张图：直传 URL -> 失败降级下载转 base64 重试。全失败返回 None。"""
     # 1) 直传 URL（首选：零下载成本）
     try:
-        desc = await _describe_one_url(url)
+        desc = await _describe_one_url(url, session_key)
         if desc:
             return desc
     except Exception as e:
@@ -107,16 +118,16 @@ async def _describe_one(url: str) -> str | None:
     if not data_url:
         return None
     try:
-        return await _describe_one_url(data_url)
+        return await _describe_one_url(data_url, session_key)
     except Exception as e:
         logger.warning(f"agent 视觉 base64 重试仍失败 {url[:80]}：{e}")
         return None
 
 
-async def describe_images(urls: list[str]) -> list[str | None]:
+async def describe_images(urls: list[str], session_key: str) -> list[str | None]:
     """批量描述图片，返回与入参等长的列表（失败位为 None，不阻断）。
     超出 MAX_IMAGES 的部分直接忽略（返回 None 占位，让调用方能告知用户发了更多图）。"""
     out: list[str | None] = [None] * len(urls)
     for i, url in enumerate(urls[:MAX_IMAGES]):
-        out[i] = await _describe_one(url)
+        out[i] = await _describe_one(url, session_key)
     return out
