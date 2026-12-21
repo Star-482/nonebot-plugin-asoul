@@ -3,13 +3,13 @@
 @Date: 2026/8/8
 @File: violation_filter
 @Description: 违禁词拦截 -- 入站消息含违禁词计数 + 黑名单。违禁累计达阈值自动拉黑；
-黑名单用户可申请一次 AI 复核，SUPERUSER 可手动添加/移除黑名单。
+封禁到期自动解除，期间可申请一次 AI 复核，SUPERUSER 可手动添加/移除黑名单。
 词库为静态文件 data/asoul/violation_words.json。
 """
 import asyncio
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 from openai import AsyncOpenAI
 from nonebot.adapters import Event
@@ -53,16 +53,42 @@ _words: list[str] = _load_words()
 
 # ── 计数 + 黑名单 ──
 _STATS_FILE = "violation_stats.json"
+_FIRST_BAN = timedelta(days=1)
+_REPEAT_BAN = timedelta(days=7)
+_DISPLAY_TZ = timezone(timedelta(hours=8))
 _counts: dict[str, int] = {}
-_blacklist: list[str] = []
+_blacklist: dict[str, datetime] = {}
+_ban_counts: dict[str, int] = {}
 _records: list[dict] = []
 _ai_reviews: dict[str, dict] = {}
 _ai_review_locks: dict[str, asyncio.Lock] = {}
 _ai_review_client: AsyncOpenAI | None = None
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _legacy_ban_deadlines(user_ids: list, now: datetime) -> dict[str, datetime]:
+    """旧存档仅有名单。自动封禁沿用原记录时间，缺失时间则从迁移时起算。"""
+    deadlines = dict.fromkeys(map(str, user_ids), now + _FIRST_BAN)
+    for record in _records:
+        if not isinstance(record, dict) or not record.get("blacklisted"):
+            continue
+        user_id = str(record.get("user_id"))
+        if user_id not in deadlines:
+            continue
+        try:
+            started_at = datetime.fromisoformat(record["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if started_at.tzinfo is not None:
+            deadlines[user_id] = started_at.astimezone(UTC) + _FIRST_BAN
+    return deadlines
+
+
 def _load_stats() -> None:
-    global _counts, _blacklist, _records, _ai_reviews
+    global _counts, _blacklist, _ban_counts, _records, _ai_reviews
     path = os.path.join(config.data_path, _STATS_FILE)
     if not os.path.exists(path):
         return
@@ -75,8 +101,6 @@ def _load_stats() -> None:
     if isinstance(data, dict):
         counts = data.get("counts") or {}
         _counts = {str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
-        bl = data.get("blacklist") or []
-        _blacklist = [str(u) for u in bl] if isinstance(bl, list) else []
         recs = data.get("records") or []
         _records = recs if isinstance(recs, list) else []
         reviews = data.get("ai_reviews") or {}
@@ -85,25 +109,72 @@ def _load_stats() -> None:
             for user_id, review in reviews.items()
             if isinstance(review, dict)
         } if isinstance(reviews, dict) else {}
+        saved_counts = data.get("ban_counts")
+        _ban_counts = {
+            str(user_id): count
+            for user_id, count in saved_counts.items()
+            if type(count) is int and count > 0
+        } if isinstance(saved_counts, dict) else {}
+
+        blacklist = data.get("blacklist")
+        now = _now()
+        _blacklist = {}
+        if isinstance(blacklist, list):
+            _blacklist = _legacy_ban_deadlines(blacklist, now)
+        elif isinstance(blacklist, dict):
+            for user_id, value in blacklist.items():
+                try:
+                    _blacklist[user_id] = datetime.fromtimestamp(value, UTC)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    logger.warning("忽略无效的黑名单到期时间")
+        expired_users = []
+        for user_id, deadline in _blacklist.items():
+            _ban_counts.setdefault(user_id, 1)
+            if deadline <= now:
+                expired_users.append(user_id)
+        for user_id in expired_users:
+            _release_ban(user_id)
+        if expired_users or (isinstance(blacklist, list) and blacklist):
+            _save_stats()
 
 
 def _save_stats() -> None:
+    temporary_file = f"{_STATS_FILE}.tmp"
     save_json(
-        _STATS_FILE,
+        temporary_file,
         {
             "counts": _counts,
-            "blacklist": _blacklist,
+            "blacklist": {user_id: deadline.timestamp() for user_id, deadline in _blacklist.items()},
+            "ban_counts": _ban_counts,
             "records": _records,
             "ai_reviews": _ai_reviews,
         },
     )
+    os.replace(
+        os.path.join(config.data_path, temporary_file),
+        os.path.join(config.data_path, _STATS_FILE),
+    )
+
+
+def _release_ban(user_id: str) -> None:
+    """结束本轮封禁、计数和复核机会，保留封禁历史。"""
+    _blacklist.pop(user_id, None)
+    _counts.pop(user_id, None)
+    _ai_reviews.pop(user_id, None)
+
+
+def _active_ban(user_id: str) -> datetime | None:
+    deadline = _blacklist.get(user_id)
+    if deadline is not None and deadline <= _now():
+        _release_ban(user_id)
+        _save_stats()
+        return None
+    return deadline
 
 
 def _clear_user_violation_data(user_id: str) -> None:
-    """清除指定用户的黑名单、累计次数、违禁记录与复核记录。"""
-    _blacklist.remove(user_id)
-    _counts.pop(user_id, None)
-    _ai_reviews.pop(user_id, None)
+    """人工解封或复核通过时清除违禁记录。"""
+    _release_ban(user_id)
     _records[:] = [
         record
         for record in _records
@@ -112,17 +183,37 @@ def _clear_user_violation_data(user_id: str) -> None:
     _save_stats()
 
 
-def _add_to_blacklist(user_id: str) -> None:
-    """拉黑用户，并开始一个新的 AI 复核周期。"""
-    if user_id not in _blacklist:
-        _blacklist.append(user_id)
+def _add_to_blacklist(user_id: str) -> datetime:
+    """第一次封禁 24 小时，之后每次 7 天。"""
+    previous_bans = _ban_counts.get(user_id, 0)
+    deadline = _now() + (_REPEAT_BAN if previous_bans else _FIRST_BAN)
+    _blacklist[user_id] = deadline
+    _ban_counts[user_id] = previous_bans + 1
     _ai_reviews.pop(user_id, None)
+    return deadline
+
+
+def _format_ban_deadline(deadline: datetime) -> str:
+    local = deadline.astimezone(_DISPLAY_TZ)
+    return f"{local:%Y-%m-%d %H:%M:%S}（北京时间）"
+
+
+def _ban_notice(text: str, user_id: str, deadline: datetime):
+    return get_blacklist_md(
+        f"{text} 将于 {_format_ban_deadline(deadline)} 自动解封。",
+        allow_ai_review=(
+            _ai_review_ready() and user_id not in _ai_reviews and bool(_counts.get(user_id))
+        ),
+    )
 
 
 def _get_user_violation_records(user_id: str) -> list[dict]:
-    """获取供 AI 复核的用户违禁历史，仅保留审核需要的字段。"""
+    """仅获取本轮违禁记录，避免复核时重复计入之前的违规。"""
+    limit = min(_counts.get(user_id, 0), max(1, config.violation_ai_review_max_records))
+    if limit <= 0:
+        return []
     records = []
-    for record in _records:
+    for record in reversed(_records):
         if not isinstance(record, dict) or str(record.get("user_id")) != user_id:
             continue
         records.append({
@@ -131,8 +222,9 @@ def _get_user_violation_records(user_id: str) -> list[dict]:
             "raw_command": record.get("raw_command", ""),
             "count": record.get("count", 0),
         })
-    limit = max(1, config.violation_ai_review_max_records)
-    return records[-limit:]
+        if len(records) == limit:
+            break
+    return records[::-1]
 
 
 _AI_REVIEW_PROMPT = """你是聊天机器人的违禁词误判复核员。只根据下方给出的违禁历史做判断。
@@ -277,10 +369,10 @@ async def violation_preprocessor(event: Event, matcher: Matcher, state: T_State)
         return  # 未 @ bot 的群消息只进入短期背景，不提示、不计数、不拉黑
     user_id = event.get_user_id()
     # 黑名单：只禁 agent 聊天，其他功能正常使用
-    if user_id in _blacklist:
+    deadline = _active_ban(user_id)
+    if deadline is not None:
         if module_name.endswith(".agent.commands"):
-            hint = "如认为误判，可发送 /AI复核 申请一次复核。" if _ai_review_ready() else ""
-            await matcher.send(get_blacklist_md(f"你已被关进小黑屋，无法与然然聊天。{hint}"))
+            await matcher.send(_ban_notice("你已被关进小黑屋，无法与然然聊天。", user_id, deadline))
             raise IgnoredException("violation_filter")
         return  # 黑名单用户用其他命令放行（跳过违禁词检查）
     # 违禁词检查（非黑名单用户）
@@ -289,12 +381,13 @@ async def violation_preprocessor(event: Event, matcher: Matcher, state: T_State)
         if word and word in text:
             count = _counts.get(user_id, 0) + 1
             _counts[user_id] = count
-            blacklisted = count >= config.violation_threshold
-            if blacklisted and user_id not in _blacklist:
-                _add_to_blacklist(user_id)
-            _append_record(user_id, word, text, count, blacklisted)
-            if blacklisted:
-                await matcher.send(get_blacklist_md(f"⚠️检测到违禁词，累计 {count} 次，你已被关进小黑屋。"))
+            deadline = _add_to_blacklist(user_id) if count >= config.violation_threshold else None
+            _append_record(user_id, word, text, count, deadline is not None)
+            if deadline is not None:
+                await matcher.send(_ban_notice(
+                    f"⚠️检测到违禁词，累计 {count} 次，你已被关进小黑屋。",
+                    user_id, deadline,
+                ))
                 raise IgnoredException("violation_filter")
             await matcher.send(
                 f"⚠️检测到违禁词，这是第 {count} 次，累计 {config.violation_threshold} 次将被关进小黑屋。"
@@ -314,11 +407,11 @@ async def _(arg=CommandArg()):
     target = arg.extract_plain_text().strip()
     if not target:
         await blacklist_add.finish("用法：/拉黑 <user_id>")
-    if target in _blacklist:
+    if _active_ban(target) is not None:
         await blacklist_add.finish(f"{target} 已在黑名单中")
-    _add_to_blacklist(target)
+    deadline = _add_to_blacklist(target)
     _save_stats()
-    await blacklist_add.finish(f"已拉黑 {target}")
+    await blacklist_add.finish(f"已拉黑 {target}，将于 {_format_ban_deadline(deadline)} 自动解封。")
 
 
 @blacklist_remove.handle()
@@ -326,19 +419,20 @@ async def _(arg=CommandArg()):
     target = arg.extract_plain_text().strip()
     if not target:
         await blacklist_remove.finish("用法：/解除拉黑 <user_id>")
-    if target not in _blacklist:
+    if _active_ban(target) is None:
         await blacklist_remove.finish(f"{target} 不在黑名单中")
     _clear_user_violation_data(target)
     await blacklist_remove.finish(f"已解除拉黑 {target}，并清除其全部违禁记录")
 
 
 @ai_review.handle()
-async def _(event: Event):
+async def _handle_ai_review(event: Event):
     """黑名单用户自行申请一次 AI 误判复核。"""
     user_id = event.get_user_id()
     lock = _ai_review_locks.setdefault(user_id, asyncio.Lock())
     async with lock:
-        if user_id not in _blacklist:
+        deadline = _active_ban(user_id)
+        if deadline is None:
             await ai_review.finish("你当前不在黑名单中，无需 AI 复核。")
             return
         if user_id in _ai_reviews:
@@ -362,6 +456,10 @@ async def _(event: Event):
             logger.exception(f"AI 违禁词复核失败 user={user_id}")
             await ai_review.finish("AI 复核暂时不可用，本次机会未消耗，请稍后重试。")
             return
+        # 模型调用期间，封禁可能到期或被管理员解除，结果不可作用到新一轮。
+        if _active_ban(user_id) is not deadline:
+            await ai_review.finish("原封禁已结束，本次复核结果不再生效。")
+            return
         if result is None:
             logger.warning(f"AI 违禁词复核返回无效结果 user={user_id}")
             await ai_review.finish("AI 复核结果无效，本次机会未消耗，请稍后重试。")
@@ -369,6 +467,9 @@ async def _(event: Event):
 
         approved, reason = result
         if approved:
+            _ban_counts[user_id] -= 1
+            if not _ban_counts[user_id]:
+                del _ban_counts[user_id]
             _clear_user_violation_data(user_id)
             await ai_review.finish("AI 复核通过，已解除拉黑。")
             return
@@ -379,4 +480,6 @@ async def _(event: Event):
             "reason": reason,
         }
         _save_stats()
-        await ai_review.finish("AI 复核未通过，本次复核机会已使用，仍在黑名单中。")
+        await ai_review.finish(
+            f"AI 复核未通过，本次复核机会已使用。将于 {_format_ban_deadline(deadline)} 自动解封。"
+        )

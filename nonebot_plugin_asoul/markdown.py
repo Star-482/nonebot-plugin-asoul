@@ -462,10 +462,16 @@ def get_welcome_markdown(scene: str) -> Message:
     )
 
 
-def get_blacklist_md(text: str) -> Message:
+def get_blacklist_md(text: str, *, allow_ai_review: bool = True) -> Message:
     """构造拉黑提示的 md 消息（含 AI 复核与交流群按钮）。"""
-    content = f"{text}\n\n> 如果是误判，可点击下方按钮申请 AI 复核或联系开发者。"
-    keyboard = build_keyboard([[BTN_AI_REVIEW, BTN_GROUP]])
+    if allow_ai_review:
+        hint = "如果是误判，可点击下方按钮申请 AI 复核或联系开发者。"
+        buttons = [BTN_AI_REVIEW, BTN_GROUP]
+    else:
+        hint = "如需帮助，可通过下方按钮联系开发者。"
+        buttons = [BTN_GROUP]
+    content = f"{text}\n\n> {hint}"
+    keyboard = build_keyboard([buttons])
     return MessageSegment.markdown(content) + MessageSegment.keyboard(keyboard)
 
 
