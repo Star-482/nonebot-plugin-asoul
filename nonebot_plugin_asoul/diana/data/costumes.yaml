@@ -1,5 +1,5 @@
 # 嘉然服装定义
-# unlock 类型: default(初始拥有) / level:N(等级解锁) / coins:N(金币购买) / achievement:flag(成就解锁)
+# unlock 类型: default(初始拥有) / level:N(等级解锁) / coins:N(金币购买) / achievement:event_id(成就解锁)
 
 default:
   name: 常服
