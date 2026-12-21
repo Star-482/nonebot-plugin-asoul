@@ -5,7 +5,7 @@ from typing import Optional
 
 import yaml
 
-from .core import PetState
+from .core import AchievementFlag, PetState
 from .exceptions import CostumeNotFoundError, CostumeLockedError
 
 
@@ -78,7 +78,8 @@ class CostumeService:
                 return True, ""
             return False, f"需要 {uvalue} 嘉心糖币"
         elif utype == "achievement":
-            if pet.achievement_flags.get(uvalue, False):
+            achievement_key = AchievementFlag.event(str(uvalue))
+            if pet.achievement_flags.get(achievement_key, False):
                 return True, ""
             return False, "成就条件未达成"
 

@@ -15,9 +15,15 @@ from typing import Optional
 
 class AchievementFlag:
     """achievement_flags 字典的键名常量."""
+    EVENT_PREFIX = "ach_"
     INTERACTION_FEED_COUNT = "interaction_feed_count"
     INTERACTION_PLAY_COUNT = "interaction_play_count"
     MEME_TRIGGERS_COUNT = "meme_triggers_count"
+
+    @classmethod
+    def event(cls, event_id: str) -> str:
+        """返回成就事件在 achievement_flags 中使用的存档键名."""
+        return f"{cls.EVENT_PREFIX}{event_id}"
 
 # ── 衰减 / 恢复速率 ──
 DECAY_HUNGER_PER_HOUR = 0.5        # 每小时饱腹 -0.5

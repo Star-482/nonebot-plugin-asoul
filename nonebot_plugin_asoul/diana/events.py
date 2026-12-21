@@ -198,7 +198,7 @@ class EventRegistry:
 
         # 1. 成就（优先级最高）
         for evt in self.achievement_events:
-            ach_key = f"ach_{evt.id}"
+            ach_key = AchievementFlag.event(evt.id)
             if ach_key not in pet.achievement_flags and evt.judge(pet=pet):
                 evt.apply(pet)
                 pet.achievement_flags[ach_key] = True
