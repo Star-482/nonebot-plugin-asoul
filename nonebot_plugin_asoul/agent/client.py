@@ -14,6 +14,7 @@ from nonebot.log import logger
 from nonebot.adapters.qq import MessageSegment
 
 from ..config import config
+from ..agent_provider import build_provider_headers
 from .tools import get_tool_schemas, dispatch, ToolContext
 
 _client: AsyncOpenAI | None = None
@@ -34,6 +35,7 @@ def _get_client() -> AsyncOpenAI:
 async def _complete(
     messages: list[dict],
     *,
+    session_key: str,
     tools: list[dict] | None = None,
     temperature: float = 0.8,
 ) -> tuple[dict, dict, str]:
@@ -57,6 +59,13 @@ async def _complete(
     if not config.agent_thinking:
         # DeepSeek V4 思考模式默认开（effort=high），聊天场景可关掉换速度；参数走 extra_body
         kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+    provider_headers = build_provider_headers(
+        base_url=config.agent_base_url,
+        api_key=config.agent_api_key,
+        session_key=session_key,
+    )
+    if provider_headers:
+        kwargs["extra_headers"] = provider_headers
     resp = await client.chat.completions.create(**kwargs)
     msg = resp.choices[0].message
     # SDK 消息模型转 dict：model_extra 捞非标准字段（DeepSeek reasoning_content 等）
@@ -161,7 +170,11 @@ def _parse_replies(content: str) -> list[str]:
     return lines[:4]
 
 
-async def run_agent(messages: list[dict], ctx: ToolContext) -> tuple[list[str], list[MessageSegment], list[dict], dict]:
+async def run_agent(
+    messages: list[dict],
+    ctx: ToolContext,
+    session_key: str,
+) -> tuple[list[str], list[MessageSegment], list[dict], dict]:
     """运行 agent 循环。
 
     messages: 含 system + 历史 + 当前 user 的完整消息列表（调用方组装）。
@@ -175,7 +188,11 @@ async def run_agent(messages: list[dict], ctx: ToolContext) -> tuple[list[str], 
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     for _step in range(config.agent_max_turns):
-        choice, u, finish = await _complete(working, tools=tools)
+        choice, u, finish = await _complete(
+            working,
+            session_key=session_key,
+            tools=tools,
+        )
         for k in usage:
             usage[k] += u.get(k, 0)
         logger.debug(f"agent step {_step + 1} usage: {u} (累计 {usage['total_tokens']} tokens)")
@@ -228,7 +245,11 @@ async def run_agent(messages: list[dict], ctx: ToolContext) -> tuple[list[str], 
     return fallback, attachments, new_messages, usage
 
 
-async def summarize_history(old_summary: str | None, messages: list[dict]) -> str:
+async def summarize_history(
+    old_summary: str | None,
+    messages: list[dict],
+    session_key: str,
+) -> str:
     """把一段历史对话 + 旧摘要压缩成新的摘要文本（用于历史压缩）。
 
     只取本轮被压缩消息 + 上一版摘要，成本有界。
@@ -279,6 +300,7 @@ async def summarize_history(old_summary: str | None, messages: list[dict]) -> st
             {"role": "system", "content": sys_msg},
             {"role": "user", "content": user_msg},
         ],
+        session_key=session_key,
         tools=None,
         temperature=0.3,
     )
