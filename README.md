@@ -143,8 +143,8 @@ data/
 | `cos_public_url` | — | 公网访问域（CDN 或 COS 静态网站），用于拼出图片直链 |
 | `cos_region` | `ap-guangzhou` | COS 桶所在区域（SigV4 签名必需） |
 | `violation_enabled` | `true` | 是否启用违禁词拦截 |
-| `violation_threshold` | `3` | 违禁累计达到此次数后自动拉黑 |
-| `violation_ai_review_enabled` | `false` | 是否允许黑名单用户使用一次 `/AI复核`；开启后会把其违禁历史发送到配置的 AI 服务 |
+| `violation_threshold` | `3` | 每轮违禁累计达到此次数后自动拉黑 |
+| `violation_ai_review_enabled` | `true` | 是否允许黑名单用户在封禁到期前使用一次 `/AI复核`；开启后会把本轮违禁记录发送到配置的 AI 服务 |
 | `violation_ai_review_model` | 空 | AI 复核使用的模型；为空时复用 `agent_model` |
 | `violation_ai_review_max_records` | `20` | 单次 AI 复核发送的最近违禁记录数 |
 
@@ -155,6 +155,10 @@ data/
 > 抽老婆卡片显示该图片的总榜和本月排名；点击“投票”会直接完成投票，无需再发送指令。投票全局生效，默认每人每天 3 票、同一图片每天只能投一次；榜单仅展示当前仍在图库中的图片。
 
 > 使用抽老婆卡片的“投票”回调按钮前，需在 NoneBot 的 `qq_bots` 配置中为对应机器人启用 `intent.interaction=true`，并在 QQ 开放平台为机器人订阅 Interaction 事件。
+
+> 黑名单仅限制 Agent 聊天。首次封禁 24 小时，第二次起每次 7 天，到期自动解除并重新累计违禁次数。每轮封禁到期前可申请一次 AI 复核，复核通过会提前解封，本轮封禁不计入升级次数。
+
+> 旧黑名单按首次封禁迁移。有自动拉黑记录的按记录时间起算，缺少时间的从迁移时起算。
 
 > AI 复核复用 `agent_base_url`、`agent_api_key` 和 `agent_model` 的 OpenAI 兼容配置，但不要求开启 `agent_enabled`。模型调用失败或返回不符合约定的结果时，不会消耗用户的复核机会。
 
