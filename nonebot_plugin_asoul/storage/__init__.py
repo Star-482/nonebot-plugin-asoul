@@ -131,19 +131,26 @@ class COSBucket:
         *,
         prefix: str,
         force_upload_on_manifest_miss: bool = False,
+        object_name: str | None = None,
     ) -> Optional[str]:
         """获取静态文件 URL，必要时上传。
 
         ``force_upload_on_manifest_miss`` 适用于会覆盖同名对象的动态产物。
         当本地 manifest 丢失时，即使 COS 已存在同名对象，也上传当前文件，
         避免把远端旧内容误登记为本地新版本。
+
+        ``object_name`` 可为同一份本地文件指定不同的 COS 对象名，例如带有
+        内容哈希的文件名；仅允许文件名，避免调用方意外跨越既定前缀。
         """
         local_path = Path(local_path)
         if not local_path.exists():
             logger.warning(f"本地文件不存在：{local_path}")
             return None
 
-        key = f"{prefix}/{local_path.name}"
+        object_name = object_name or local_path.name
+        if Path(object_name).name != object_name:
+            raise ValueError("object_name must be a file name")
+        key = f"{prefix}/{object_name}"
         local_sha = _sha256_short_file(local_path)
 
         cached = manifest.get_static(key)
